@@ -45,6 +45,10 @@ class ProgramSchedule:
             raise APIError(422, 'beat is outside the frozen program')
         return self.beats[beat - self.window.start]
 
+    def find(self, beat):
+        return None if not self.window.start <= beat <= self.window.end \
+            else self.beats[beat - self.window.start]
+
 
 def build_schedule(window: ShowWindow, caller: FrozenTrack, station: FrozenTrack):
     if caller.kind != 'caller' or station.kind != 'station':

@@ -93,12 +93,109 @@ def run_ordinary():
         return rows
 
 
+def run_simulcast():
+    with TemporaryDirectory(prefix="radio-simulcast-pair-") as folder, ExitStack() as stack:
+        def run(server):
+            started = RunningServer(server)
+            stack.callback(started.close)
+            return started
+
+        to_air = run(FaultRelay())
+        to_director = run(FaultRelay())
+        site_relays = {site: run(FaultRelay()) for site, _, _ in SITES}
+        root = Path(folder)
+        director = run(build_director_server(
+            root / "director.sqlite", to_air.url,
+            air_sites={site: relay.url for site, relay in site_relays.items()}))
+        stations = {site: run(build_air_server(root / f"{site}.sqlite", to_director.url,
+                                               site=site))
+                    for site, _, _ in SITES}
+        for site, relay in site_relays.items():
+            relay.server.point_at(stations[site].url)
+        to_director.server.point_at(director.url)
+        seed(director.url)
+
+        registered = expect(200, request_json(director.url, "/simulcasts", registration()))
+        assert registered == {"simulcast": "morning-pair", "policy": "at_desk"}
+        for site in stations:
+            expect(200, request_json(stations[site].url, "/simulcasts/morning-pair/install",
+                                     {"request": f"install-{site}"}))
+
+        ordinary_dispatch = {}
+        for site, show, _ in SITES:
+            to_air.server.point_at(stations[site].url)
+            for beat in (20, 23):
+                ordinary_dispatch[(show, beat)] = expect(200, request_json(
+                    director.url, "/dispatches",
+                    {"show": show, "beat": beat, "request": f"{show}-send-{beat}"}))
+        for show in ("A", "B"):
+            for beat in (21, 22):
+                assert request_json(director.url, "/dispatches",
+                                    {"show": show, "beat": beat,
+                                     "request": f"{show}-blocked-{beat}"})[0] == 409
+
+        played = []
+        for site, show, _ in SITES:
+            played.append(expect(200, request_json(
+                stations[site].url, "/air",
+                {"show": show, "beat": 20, "request": f"{show}-air-20"})))
+
+        openings = {}
+        for site, show in (("north", "A"), ("south", "B")):
+            receipt = expect(200, request_json(
+                stations[site].url, "/air",
+                {"show": show, "beat": 21, "request": f"{show}-air-21",
+                 "opening": "A1" if site == "north" else "B2"}))
+            openings[site] = receipt
+            assert (receipt["source"], receipt["sample"]) == \
+                (("A1", 11) if site == "north" else ("B2", 22))
+            waiting = expect(202, request_json(
+                stations[site].url, "/air",
+                {"show": show, "beat": 22, "request": f"{show}-air-22"}))
+            assert waiting["status"] == "waiting"
+
+        decision = expect(200, request_json(
+            director.url, "/simulcasts/morning-pair/decision",
+            {"request": "decide", "tail": {"source": "Y", "position": 7}}))
+        assert (decision["tail"]["source"], decision["tail"]["sample"]) == ("Y", 55)
+
+        tails = {}
+        for site, show in (("north", "A"), ("south", "B")):
+            prepared = expect(200, request_json(
+                stations[site].url, "/simulcasts/morning-pair/prepare-tail",
+                {"request": f"prepare-{site}"}))
+            assert prepared["decision"] == decision["decision"]
+            tails[site] = expect(200, request_json(
+                stations[site].url, "/air",
+                {"show": show, "beat": 22, "request": f"{show}-air-22"}))
+
+        pending = expect(202, request_json(
+            director.url, "/simulcasts/morning-pair/closeout", {"request": "sign"}))
+        assert pending["missing"] == [23]
+
+        for site, show, _ in SITES:
+            expect(200, request_json(
+                stations[site].url, "/air",
+                {"show": show, "beat": 23, "request": f"{show}-air-23"}))
+        signed = expect(200, request_json(
+            director.url, "/simulcasts/morning-pair/closeout", {"request": "sign"}))
+        assert signed["decision"] == decision["decision"] and signed["tail"] == decision["tail"]
+        assert [leg["site"] for leg in signed["legs"]] == ["north", "south"]
+        assert signed["legs"][0]["opening_receipt"]["opening"] == "A1"
+        assert signed["legs"][1]["opening_receipt"]["opening"] == "B2"
+        return {"registration": registered, "openings": openings, "tails": tails,
+                "decision": decision, "closeout": signed}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--registration", choices=("all-pairs", "no-match"))
+    parser.add_argument("--mode", choices=("ordinary", "simulcast"), default="ordinary")
     arguments = parser.parse_args()
     if arguments.registration is not None:
         print(json.dumps(registration(no_match=arguments.registration == "no-match")))
+    elif arguments.mode == "simulcast":
+        print("SIMULCAST " + json.dumps(run_simulcast(), ensure_ascii=False))
     else:
         rows = run_ordinary()
         print("ORDINARY_TAILS " + json.dumps(rows, ensure_ascii=False))

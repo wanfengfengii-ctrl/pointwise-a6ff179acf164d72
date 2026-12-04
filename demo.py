@@ -2,6 +2,7 @@ import json
 from tempfile import TemporaryDirectory
 
 from radio_http import PeerUnavailable
+from simulcast_fixture import run_simulcast
 from tests.support import Bench, parameters, track
 
 
@@ -106,7 +107,9 @@ def main():
             result = conduct_show(radio)
         finally:
             radio.close()
+    simulcast = run_simulcast()
     print('POINTWISE_SCENARIO ' + json.dumps(result, ensure_ascii=False, separators=(',', ':')))
+    print('SIMULCAST_DEMO ' + json.dumps(simulcast, ensure_ascii=False, separators=(',', ':')))
 
 
 if __name__ == '__main__':

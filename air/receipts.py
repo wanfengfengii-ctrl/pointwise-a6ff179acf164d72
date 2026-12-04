@@ -11,18 +11,34 @@ class AirReceipt:
     request: str
     receipt: str
     frame: ScheduledBeat
+    simulcast: str | None = None
+    opening: str | None = None
+    decision: str | None = None
 
     def as_payload(self):
-        return {'show': self.show, 'request': self.request, 'receipt': self.receipt,
-                **self.frame.as_payload()}
+        payload = {'show': self.show, 'request': self.request, 'receipt': self.receipt,
+                   **self.frame.as_payload()}
+        if self.simulcast is not None:
+            payload['simulcast'] = self.simulcast
+        if self.opening is not None:
+            payload['opening'] = self.opening
+        if self.decision is not None:
+            payload['decision'] = self.decision
+        return payload
 
     @classmethod
     def from_payload(cls, payload):
         row = object_value(payload)
+        simulcast = row.get('simulcast')
+        opening = row.get('opening')
+        decision = row.get('decision')
         return cls(identifier(row.get('show'), 'show'),
                    identifier(row.get('request'), 'request'),
                    identifier(row.get('receipt'), 'receipt'),
-                   ScheduledBeat.from_payload(row))
+                   ScheduledBeat.from_payload(row),
+                   None if simulcast is None else identifier(simulcast, 'simulcast'),
+                   None if opening is None else identifier(opening, 'opening'),
+                   None if decision is None else identifier(decision, 'decision'))
 
 
 def init_receipt_schema(db):
@@ -38,6 +54,9 @@ def init_receipt_schema(db):
             show TEXT NOT NULL,
             request TEXT NOT NULL,
             receipt TEXT NOT NULL UNIQUE,
+            simulcast TEXT,
+            opening TEXT,
+            decision TEXT,
             UNIQUE (show, request),
             FOREIGN KEY (show, request) REFERENCES air_requests(show, request)
         );
@@ -54,22 +73,28 @@ def get_air_request(db, show, request):
     return None if row is None else row['beat']
 
 
-def record_receipt(db, event: OutputEvent, request):
-    receipt = AirReceipt(event.show, request, f'receipt-{event.sequence}', event.frame)
-    db.execute('INSERT INTO air_receipts VALUES (?, ?, ?, ?)',
-               (event.sequence, receipt.show, receipt.request, receipt.receipt))
+def record_receipt(db, event: OutputEvent, request, simulcast=None, opening=None,
+                   decision=None):
+    receipt = AirReceipt(event.show, request, f'receipt-{event.sequence}', event.frame,
+                         simulcast, opening, decision)
+    db.execute('INSERT INTO air_receipts (sequence, show, request, receipt, simulcast, '
+               'opening, decision) VALUES (?, ?, ?, ?, ?, ?, ?)',
+               (event.sequence, receipt.show, receipt.request, receipt.receipt,
+                receipt.simulcast, receipt.opening, receipt.decision))
     return receipt
 
 
 RECEIPT_ROWS = '''
-    SELECT r.show, r.request, r.receipt, o.beat, o.kind, o.source, o.position, o.sample
+    SELECT r.show, r.request, r.receipt, o.beat, o.kind, o.source, o.position, o.sample,
+           r.simulcast, r.opening, r.decision
     FROM air_receipts AS r
     JOIN air_output AS o ON o.sequence = r.sequence AND o.show = r.show
 '''
 
 
 def _receipt(row):
-    return AirReceipt(row['show'], row['request'], row['receipt'], ScheduledBeat(*row[3:]))
+    return AirReceipt(row['show'], row['request'], row['receipt'], ScheduledBeat(*row[3:8]),
+                      row['simulcast'], row['opening'], row['decision'])
 
 
 def read_receipt(db, show, request):

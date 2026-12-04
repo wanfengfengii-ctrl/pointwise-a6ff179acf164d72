@@ -52,6 +52,21 @@ def read_frozen_track(db, source):
     return FrozenTrack(*track, tuple(SourceFrame(*row) for row in rows))
 
 
+def read_frozen_frame(db, source, position):
+    """Return the frozen frame, or None when it is not part of the catalog."""
+    if not isinstance(source, str) or not isinstance(position, int) or isinstance(position, bool):
+        return None
+    row = db.execute('''
+        SELECT f.source, f.position, f.sample FROM source_frames AS f
+        JOIN source_tracks AS t ON t.source = f.source AND t.kind = 'station'
+        WHERE f.source = ? AND f.position = ?
+    ''', (source, position)).fetchone()
+    if row is None:
+        return None
+    return FrozenTrack(row['source'], 'station', row['position'], row['position'],
+                       (SourceFrame(row['position'], row['sample']),))
+
+
 def insert_frozen_track(db, track):
     db.execute('INSERT INTO source_tracks VALUES (?, ?, ?, ?)',
                (track.source, track.kind, track.start, track.end))

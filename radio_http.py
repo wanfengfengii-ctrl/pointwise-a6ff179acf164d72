@@ -64,10 +64,12 @@ def loopback_url(value):
     return value.rstrip('/')
 
 
-def request_json(base_url, path, payload=None):
+def request_json(base_url, path, payload=None, site=None):
     content = None if payload is None else json.dumps(payload).encode('utf-8')
-    request = Request(base_url + path, data=content,
-                      headers={'Content-Type': 'application/json'})
+    headers = {'Content-Type': 'application/json'}
+    if site is not None:
+        headers['X-Radio-Site'] = site
+    request = Request(base_url + path, data=content, headers=headers)
     try:
         try:
             response = HTTP_CLIENT.open(request, timeout=5)
@@ -94,10 +96,21 @@ def open_database(path):
 class ServiceServer(ThreadingHTTPServer):
     daemon_threads = False
 
-    def __init__(self, port, handler, database, peer):
+    def __init__(self, port, handler, database, peer=None, air_sites=None):
         self.database = database
-        self.peer = loopback_url(peer)
+        self.peer = None if peer is None else loopback_url(peer)
+        self.air_sites = {name: loopback_url(url) for name, url in (air_sites or {}).items()}
         super().__init__(('127.0.0.1', port), handler)
+
+
+def parse_site_map(values):
+    parsed = {}
+    for value in values or ():
+        name, separator, url = value.partition('=')
+        if not separator or not name:
+            raise ValueError('air site entries must be name=url')
+        parsed[identifier(name, 'site')] = loopback_url(url)
+    return parsed
 
 
 class JSONHandler(BaseHTTPRequestHandler):
